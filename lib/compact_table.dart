@@ -59,12 +59,8 @@ class CompactTextTable extends StatelessWidget {
       widths[c] = FixedColumnWidth(w + 12);
     }
     Widget cell(int c, String value, VoidCallback tap, {bool header = false}) =>
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
+        InkWell(
           onTap: tap,
-          highlightColor: Theme.of(context).colorScheme.primary.withValues(alpha: .12),
-          splashColor: Theme.of(context).colorScheme.primary.withValues(alpha: .16),
           child: Container(
             height: 34,
             alignment: Alignment.centerLeft,
@@ -75,7 +71,6 @@ class CompactTextTable extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: style(c, value, header: header),
             ),
-          ),
           ),
         );
     return Container(
