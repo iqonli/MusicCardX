@@ -992,6 +992,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           oldRow['localPath'] is String && !await File(oldRow['localPath']).exists());
       final currentWeight = (map['weight'] as num?)?.toInt() ??
           (map['bold'] == true ? 700 : oldRow == null ? 500 : effectiveWeight(oldRow));
+      if (!mounted) return false;
       final id = await Navigator.push<String>(context, MaterialPageRoute(
         builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight),
       ));
