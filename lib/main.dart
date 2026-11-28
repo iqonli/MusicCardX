@@ -504,11 +504,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             cached.seed,
           );
     try {
-      workStage('压缩图片');
-      final encoded = await encodeExportImage(
-        result.image,
-        ImageExportOptions.fromMap(doc.data),
-      );
+      final encoding = ImageExportOptions.fromMap(doc.data);
+      workStage(encoding.format == 'png' ? '编码 PNG' : '编码 JPG');
+      final encoded = await encodeExportImage(result.image, encoding);
       final bytes = encoded.bytes;
       final filename = exportFilename(doc, encoded.extension);
       workStage(
@@ -994,7 +992,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           (map['bold'] == true ? 700 : oldRow == null ? 500 : effectiveWeight(oldRow));
       if (!mounted) return false;
       final id = await Navigator.push<String>(context, MaterialPageRoute(
-        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight),
+        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight, overlapMode: doc.text('fontOverlapMode')),
       ));
       if (id == null) return false;
       final row = repo.lookup(id);
@@ -1015,7 +1013,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<void> manageFonts() async {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const FontLibraryPage()),
+      MaterialPageRoute(builder: (_) => FontLibraryPage(overlapMode: doc.text('fontOverlapMode'))),
     );
     fonts.clear();
     changed();
@@ -2353,28 +2351,69 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     );
   }
 
+  Widget textAlignmentSetting() {
+    final align = doc.text('textAlignMode');
+    final unified = doc.text('textBaselineMode') != 'legacy';
+    void setUnified(bool value) {
+      doc.data['textBaselineMode'] = value ? 'unified' : 'legacy';
+      changed();
+    }
+    return InkWell(
+      onTap: () {
+        const modes = ['top', 'center', 'bottom'];
+        doc.data['textAlignMode'] =
+            modes[(modes.indexOf(align) + 1) % modes.length];
+        changed();
+      },
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        margin: const EdgeInsets.all(3),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        constraints: const BoxConstraints(minHeight: 34, maxWidth: 360),
+        decoration: BoxDecoration(
+          color: controlColor(context),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          children: [
+            const Text('文本对齐模式'),
+            const SizedBox(width: 8),
+            Icon(const {
+              'top': Icons.vertical_align_top,
+              'center': Icons.vertical_align_center,
+              'bottom': Icons.vertical_align_bottom,
+            }[align] ?? Icons.vertical_align_center, size: 18),
+            const SizedBox(width: 4),
+            Text(
+              const {'top': '顶部', 'center': '中', 'bottom': '底部'}[align] ?? '中',
+              style: TextStyle(color: Theme.of(context).colorScheme.primary),
+            ),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: InkWell(
+                  onTap: () => setUnified(!unified),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: Text(
+                      unified ? '统一基线' : '旧版兼容',
+                      style: TextStyle(color: Theme.of(context).colorScheme.primary),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget settingsPage() => Column(
     children: [
       normalSection('显示', [
-        setting(
-          '文本对齐模式',
-          const {'top': '顶部', 'center': '中', 'bottom': '底部'}[doc.text(
-                'textAlignMode',
-              )] ??
-              '中',
-          () {
-            const modes = ['top', 'center', 'bottom'];
-            doc.data['textAlignMode'] =
-                modes[(modes.indexOf(doc.text('textAlignMode')) + 1) %
-                    modes.length];
-            changed();
-          },
-          valueIcon: const {
-            'top': Icons.vertical_align_top,
-            'center': Icons.vertical_align_center,
-            'bottom': Icons.vertical_align_bottom,
-          }[doc.text('textAlignMode')],
-        ),
+        textAlignmentSetting(),
         toggle('启用monet配色', doc.data, 'monet'),
       ]),
       normalSection('字体', [
@@ -2384,7 +2423,40 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
         ),
         ListTile(
-          title: const Text('修改显示字体'),
+          title: const Text('解决文字毛刺'),
+          subtitle: Text(fontOverlapModes[doc.text('fontOverlapMode')] ?? fontOverlapModes['off']!),
+          onTap: () async {
+            final selected = await showCardDialog<String>(
+              context: context,
+              builder: (ctx) => SimpleDialog(
+                title: const Text('解决文字毛刺'),
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(24, 8, 24, 12),
+                    child: Text('使用 4×4 超采样改善文字边缘毛刺，支持静态和可变字体。'),
+                  ),
+                  for (final mode in fontOverlapModes.entries)
+                    SimpleDialogOption(
+                      onPressed: () => Navigator.pop(ctx, mode.key),
+                      child: Row(children: [
+                        Icon(doc.text('fontOverlapMode') == mode.key
+                            ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(mode.value)),
+                      ]),
+                    ),
+                ],
+              ),
+            );
+            if (selected != null && mounted) {
+              doc.data['fontOverlapMode'] = selected;
+              changed();
+              await _save();
+            }
+          },
+        ),
+        ListTile(
+          title: const Text('修改界面显示字体'),
           subtitle: Text(
             FontRepository.instance.name(doc.text('displayFontName')),
           ),
@@ -2392,7 +2464,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             final id = await Navigator.push<String>(
               context,
               MaterialPageRoute(
-                builder: (_) => const FontLibraryPage(selecting: true),
+                builder: (_) => FontLibraryPage(selecting: true, overlapMode: doc.text('fontOverlapMode')),
               ),
             );
             if (id != null) {
@@ -2545,8 +2617,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             children: [
               Text(
                 rendered == null
-                    ? ''
-                    : '${rendered!.image.width}×${rendered!.image.height} ${rendered!.milliseconds}ms',
+                    ? (_rendering ? '渲染中…' : '')
+                    : '${rendered!.image.width}×${rendered!.image.height} ${_rendering ? '渲染中…' : '${rendered!.milliseconds}ms'}',
               ),
               const Spacer(),
               IconButton(

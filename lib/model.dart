@@ -103,7 +103,7 @@ class CardDocument {
 
   factory CardDocument.fresh() => CardDocument({
     'coverSource': {'path':'','album':'','artist':''},
-    'musicCardXVersion': '1.5.2',
+    'musicCardXVersion': '1.5.3',
     'styleSchemaVersion': 16,
     'musicCardXSchemaVersion': 1,
     'exportScale': 1.0,
@@ -155,6 +155,7 @@ class CardDocument {
     'paletteAlgorithm': 'celebi',
     'autoColorMode': 'auto',
     'textAlignMode': 'center',
+    'textBaselineMode': 'unified',
     'monet': false,
     'coverShape': 'round',
     'coverExponent': 4,
@@ -163,6 +164,7 @@ class CardDocument {
     'textOpenCCMode': 'off',
     'lyricsOpenCCMode': 'off',
     'displayFontName': '',
+    'fontOverlapMode': 'off',
     'seed': newSeed(),
     'fields': <String, dynamic>{
       'title': '',
@@ -254,7 +256,7 @@ class CardDocument {
       if (!ccModes.containsKey(d.data[k])) d.data[k] = 'off';
     }
     d.data['textRenderingHint'] = 4;
-    d.data['musicCardXVersion'] = '1.5.2';
+    d.data['musicCardXVersion'] = '1.5.3';
     if (!raw.containsKey('coverShape') && d.n('coverCornerRadius') == 180) {
       d.data['coverShape'] = 'ellipse';
     }

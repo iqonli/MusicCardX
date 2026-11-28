@@ -782,6 +782,7 @@ class FontRepository extends ChangeNotifier {
       weight: actual,
       italic: slant,
       variations: variations,
+      source: row,
     );
   }
 
@@ -792,7 +793,8 @@ class FontRepository extends ChangeNotifier {
 class FontLibraryPage extends StatefulWidget {
   final bool selecting;
   final int? initialWeight;
-  const FontLibraryPage({super.key, this.selecting = false, this.initialWeight});
+  final String overlapMode;
+  const FontLibraryPage({super.key, this.selecting = false, this.initialWeight, this.overlapMode = 'off'});
   @override
   State<FontLibraryPage> createState() => _FontLibraryState();
 }
@@ -841,7 +843,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
     final id = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting, initialWeight: widget.initialWeight),
+        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting, initialWeight: widget.initialWeight, overlapMode: widget.overlapMode),
       ),
     );
     if (id != null && mounted) Navigator.pop(context, id);

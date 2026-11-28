@@ -1,4 +1,6 @@
 import 'dart:math' as math;
+import 'dart:convert';
+import 'font_raster.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -28,16 +30,37 @@ class _Text {
   final List<TextPainter> parts;
   final double spacing;
   final Size size;
-  _Text(this.parts, this.spacing, this.size);
-  void paint(Canvas canvas, Offset origin) {
+  final FontRaster? raster;
+  final Color? tint;
+  final bool ownsRaster;
+  final List<double>? partOffsetsY;
+  final List<({_Text text, Offset offset})> children;
+  _Text(this.parts, this.spacing, this.size, {this.raster, this.tint,
+    this.ownsRaster = true, this.partOffsetsY, this.children = const []});
+  bool get rasterBacked => raster != null ||
+      (children.isNotEmpty && children.every((part) => part.text.rasterBacked));
+  void paint(Canvas canvas, Offset origin, {Color? color}) {
+    if (raster != null) {
+      raster!.paint(canvas, origin, color ?? tint!);
+      return;
+    }
+    if (children.isNotEmpty) {
+      for (final part in children) {
+        part.text.paint(canvas, origin + part.offset, color: color);
+      }
+      return;
+    }
     double x = origin.dx;
-    for (final p in parts) {
-      p.paint(canvas, Offset(x, origin.dy));
+    for (var i = 0; i < parts.length; i++) {
+      final p = parts[i];
+      final y = origin.dy + (partOffsetsY?[i] ?? 0);
+      p.paint(canvas, Offset(x, y));
       x += p.width + spacing;
     }
   }
 
   void dispose() {
+    if (ownsRaster) raster?.dispose();
     for (final p in parts) {
       p.dispose();
     }
@@ -166,10 +189,16 @@ class CardRenderer {
         : const Color(0xfffafafa);
     final texts = <String, _Text>{};
     final converted = <String, String>{};
-    final all = <Map<String, dynamic>>[...doc.styles.values.map(mapv), ly];
+    final all = <Map<String, dynamic>>[
+      ...doc.styles.values.map(mapv),
+      if (ly['enabled'] == true) ly,
+    ];
     String specKey(Map<String, dynamic> s) =>
         '${s['font']}:${s['weight']}:${s['bold']}:${s['italic']}';
     final specs = <String, LoadedFont>{};
+    final unifiedBaseline = doc.text('textBaselineMode') != 'legacy';
+    final overlap = fontOverlapModes.containsKey(doc.text('fontOverlapMode'))
+        ? doc.text('fontOverlapMode') : 'off';
     for (final s in all) {
       if (specs.containsKey(specKey(s))) continue;
       specs[specKey(s)] = await fonts.resolve(
@@ -180,8 +209,28 @@ class CardRenderer {
       );
     }
     final resources = <_Text>[];
+    final rasterResources = <FontRaster>[];
+    final rasterCache = <String, Future<FontRaster>>{};
     ui.Image? fieldImage;
-    _Text make(String text, Map<String, dynamic> s, {double? alpha}) {
+    final glows = <_Text, _Text>{};
+    Future<_Text> make(String text, Map<String, dynamic> s, {double? alpha}) async {
+      // Explicit newlines in non-lyric fields also receive a fixed line box.
+      // Lyric lines already arrive separately and keep their configured step.
+      if (unifiedBaseline && (text.contains('\n') || text.contains('\r'))) {
+        final step = unifiedTextHeight(numv(s['size'], 28));
+        final children = <({_Text text, Offset offset})>[];
+        var width = 0.0;
+        for (final line in text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n')) {
+          final child = await make(line, s, alpha: alpha);
+          children.add((text: child, offset: Offset(0, children.length * step)));
+          width = math.max(width, child.size.width);
+        }
+        // The children are already owned by resources.
+        final t = _Text([], 0, Size(width, step * children.length),
+            children: children, tint: children.first.text.tint);
+        resources.add(t);
+        return t;
+      }
       final c = opacity(
         resolveColor('${s['colorHex'] ?? ''}', base, rainbow),
         alpha ?? s['opacity'],
@@ -199,6 +248,66 @@ class CardRenderer {
         height: 1.2,
       );
       final native = s['letterSpacing'] == '' || s['letterSpacing'] == null;
+      // The selected correction applies to both static and variable fonts.
+      if (overlap == 'oversample') {
+        final spacing = native ? 0.0 : numv(s['letterSpacing']);
+        // Masks are color-independent. Key every input that can
+        // change their pixels or their logical placement; cache lives for only
+        // one card render and is disposed once in the enclosing finally.
+        String rasterKey(String value, double gap, bool defaultSpacing) =>
+            jsonEncode([
+              unifiedBaseline, scale,
+              spec.source?['sha256'], spec.source?['faceIndex'],
+              spec.family, spec.weight, spec.italic,
+              for (final variation in spec.variations)
+                [variation.axis, variation.value],
+              style.fontSize, gap, defaultSpacing, value,
+            ]);
+        Future<FontRaster> mask(String value, Iterable<String> reference,
+            double gap, {required bool defaultSpacing}) =>
+            rasterCache.putIfAbsent(
+              rasterKey(value, gap, defaultSpacing),
+              () async {
+                final raw = await oversampleFont(value, style.copyWith(
+                    letterSpacing: defaultSpacing ? null : gap), scale);
+                final aligned = unifiedBaseline
+                    ? alignToUnifiedBaseline(raw, reference, style, gap)
+                    : await alignToOriginalInk(raw, reference, style, gap, scale);
+                rasterResources.add(aligned);
+                return aligned;
+              },
+            );
+        Future<_Text> rasterPart(String value, Iterable<String> reference,
+            double gap, {required bool defaultSpacing}) async {
+          final raster = await mask(value, reference, gap,
+              defaultSpacing: defaultSpacing);
+          // The raster is owned by the card-level cache, not this text node.
+          final t = _Text([], 0, raster.size, raster: raster, tint: c,
+              ownsRaster: false);
+          resources.add(t);
+          return t;
+        }
+        // Preserve the ordinary renderer's independent grapheme advances in
+        // unified mode, reusing identical 4x-sampled masks.
+        if (unifiedBaseline && !native && text.isNotEmpty) {
+          final graphemes = text.characters.toList();
+          final children = <({_Text text, Offset offset})>[];
+          var x = 0.0, width = 0.0;
+          for (final part in graphemes) {
+            final child = await rasterPart(part, [part], 0,
+                defaultSpacing: true);
+            children.add((text: child, offset: Offset(x, 0)));
+            width = math.max(width, x + child.size.width);
+            x += child.size.width + spacing;
+          }
+          final t = _Text([], 0, Size(width, unifiedTextHeight(style.fontSize!)),
+              children: children, tint: c);
+          resources.add(t);
+          return t;
+        }
+        return rasterPart(text, native ? [text] : text.characters, spacing,
+            defaultSpacing: native);
+      }
       final parts = (native ? [text] : text.characters.toList())
           .map(
             (part) => TextPainter(
@@ -211,14 +320,27 @@ class CardRenderer {
       double advance = 0, maxRight = 0, height = 0;
       for (final p in parts) {
         maxRight = math.max(maxRight, advance + p.width);
-        height = math.max(height, p.height);
+        if (!unifiedBaseline) height = math.max(height, p.height);
         advance += p.width + spacing;
       }
-      final t = _Text(parts, spacing, Size(maxRight, height));
+      final t = _Text(parts, spacing, Size(maxRight,
+          unifiedBaseline ? unifiedTextHeight(style.fontSize!) : height),
+          partOffsetsY: unifiedBaseline ? [
+            for (final p in parts)
+              unifiedTextBaseline(style.fontSize!) -
+                  p.computeDistanceToActualBaseline(TextBaseline.alphabetic),
+          ] : null);
       resources.add(t);
       return t;
     }
 
+    Future<_Text> prepare(String text, Map<String, dynamic> s) async {
+      final t = await make(text, s);
+      if (!t.rasterBacked && numv(s['blurStrength']) > 0 && numv(s['blurOpacity']) > 0) {
+        glows[t] = await make(text, s, alpha: 255);
+      }
+      return t;
+    }
     try {
       for (final k in styleLabels.keys) {
         final s = mapv(doc.styles[k]);
@@ -227,7 +349,7 @@ class CardRenderer {
           doc.text('textOpenCCMode'),
         );
         converted[k] = text;
-        texts[k] = make(text, s);
+        texts[k] = await prepare(text, s);
       }
       final lyricText = chinese
           .convert(
@@ -235,9 +357,12 @@ class CardRenderer {
             doc.text('lyricsOpenCCMode'),
           )
           .replaceAll('\r\n', '\n');
-      final lines = ly['enabled'] == true
-          ? lyricText.split('\n').map((l) => make(l, ly)).toList()
-          : <_Text>[];
+      final lines = <_Text>[];
+      if (ly['enabled'] == true) {
+        for (final line in lyricText.split('\n')) {
+          lines.add(await prepare(line, ly));
+        }
+      }
       final naturalL = lines.fold(
         0.0,
         (double a, b) => math.max(a, b.size.width),
@@ -265,6 +390,9 @@ class CardRenderer {
                 : 360.0);
       final coverX = 20 + shift,
           labelX = cover == null ? coverX : coverX + coverW + 20;
+      // Share the actual cover rectangle with the watermark's line-box anchor.
+      // The nominal slot remains when no cover is selected.
+      final coverRect = Rect.fromLTWH(coverX, 20, coverW, 360);
       double blurPad(Map<String, dynamic> s) =>
           numv(s['blurOpacity']) > 0 ? numv(s['blurStrength']) * .7 : 0;
       final labelW = math.max(
@@ -377,11 +505,7 @@ class CardRenderer {
         if (clip != null) canvas.clipRect(clip);
         final strength = numv(s['blurStrength']), a = numv(s['blurOpacity']);
         if (strength > 0 && a > 0) {
-          final glow = make(
-            text.parts.map((p) => p.text!.toPlainText()).join(),
-            s,
-            alpha: 255,
-          );
+          final glow = glows[text] ?? text;
           canvas.saveLayer(
             bounds.inflate(strength * 2),
             Paint()
@@ -391,7 +515,7 @@ class CardRenderer {
               )
               ..color = Colors.white.withValues(alpha: a / 255),
           );
-          glow.paint(canvas, offset);
+          glow.paint(canvas, offset, color: text.tint?.withValues(alpha: 1));
           canvas.restore();
         }
         text.paint(canvas, offset);
@@ -460,8 +584,7 @@ class CardRenderer {
         }
       }
       if (cover != null) {
-        final rect = Rect.fromLTWH(coverX, 20, coverW, 360);
-        final path = coverShape(rect, doc);
+        final path = coverShape(coverRect, doc);
         paintCoverShadow(
           canvas,
           path,
@@ -470,7 +593,7 @@ class CardRenderer {
         );
         canvas.save();
         canvas.clipPath(path);
-        _cover(canvas, cover, rect, .5);
+        _cover(canvas, cover, coverRect, .5);
         canvas.restore();
       }
       void draw(String k, double x, double y) {
@@ -508,7 +631,7 @@ class CardRenderer {
       styled(
         texts['watermark']!,
         mapv(doc.styles['watermark']),
-        Offset(labelX, 380 - texts['watermark']!.size.height),
+        Offset(labelX, coverRect.bottom - texts['watermark']!.size.height),
       );
       final picture = recorder.endRecording();
       try {
@@ -526,6 +649,9 @@ class CardRenderer {
       fieldImage?.dispose();
       for (final t in resources) {
         t.dispose();
+      }
+      for (final raster in rasterResources) {
+        raster.dispose();
       }
     }
   }

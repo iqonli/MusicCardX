@@ -99,12 +99,19 @@ Map<String, dynamic> normalizeConfiguration(Map<String, dynamic> raw) {
     final v = entry['letterSpacing'];
     if (v != '' && double.tryParse('$v') == null) entry.remove('letterSpacing');
   }
+  // Previously saved active correction modes migrate to the sole remaining
+  // supersampling algorithm rather than silently becoming disabled.
+  if (const {'flags', 'android', 'outline'}.contains(out['fontOverlapMode'])) {
+    out['fontOverlapMode'] = 'oversample';
+  }
   for (final e in {
+    'fontOverlapMode': ['off', 'oversample'],
     'imageFormat': ['png', 'jpg'],
     'backgroundStyle': backgrounds.keys,
     'textOpenCCMode': ccModes.keys,
     'lyricsOpenCCMode': ccModes.keys,
     'textAlignMode': ['top', 'center', 'bottom'],
+    'textBaselineMode': ['unified', 'legacy'],
     'autoColorMode': ['auto', 'black', 'white'],
     'coverShape': [
       'round',
